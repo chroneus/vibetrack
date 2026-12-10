@@ -247,10 +247,10 @@ function openVideoFullscreen(title, src) {
 }
 
 function openImageGalleryFullscreen(title, entries) {
-  const steps = _imgUniqueSteps(entries);
+  const byExp = _imgByExp(entries);
+  const tl = buildStepTimeline(byExp, stepAlignMode());
+  const steps = tl.positions;
   if (!steps.length) return;
-  const byExp = {};
-  entries.forEach(e => { if (!byExp[e.exp]) byExp[e.exp] = {}; byExp[e.exp][e.step] = e.path; });
   const expNames = Object.keys(byExp);
 
   const ov = document.createElement('div'); ov.className = 'fs-overlay';
@@ -265,13 +265,18 @@ function openImageGalleryFullscreen(title, entries) {
 
   let zoom = 80;
   const imgs = {};
+  const lbls = {};
   expNames.forEach(exp => {
     const cell = document.createElement('div');
     cell.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:4px;';
     const img = document.createElement('img'); img.className = 'fs-img-zoom'; img.style.width = zoom + '%';
-    const lbl = document.createElement('div'); lbl.textContent = exp;
-    lbl.style.cssText = 'font-size:0.8em;color:' + (expColors[exp] || 'var(--muted)') + ';';
-    cell.append(img, lbl); body.appendChild(cell); imgs[exp] = img;
+    const lbl = document.createElement('div');
+    lbl.style.cssText = 'font-size:0.8em;color:var(--muted);';
+    const name = document.createElement('span'); name.textContent = exp;
+    name.style.color = expColors[exp] || 'var(--muted)';
+    const stepText = document.createElement('span');
+    lbl.append(name, stepText);
+    cell.append(img, lbl); body.appendChild(cell); imgs[exp] = img; lbls[exp] = stepText;
   });
 
   ov.querySelectorAll('.fs-zoom-btn').forEach(btn => btn.addEventListener('click', () => {
@@ -280,13 +285,13 @@ function openImageGalleryFullscreen(title, entries) {
   }));
 
   function renderFrame(idx) {
-    const step = steps[idx];
-    stepLabel.textContent = 'Step ' + step + ' / ' + steps[steps.length - 1];
+    stepLabel.textContent = stepSliderLabel(tl, idx);
     slider.value = idx;
     expNames.forEach(exp => {
-      const path = byExp[exp][step];
-      imgs[exp].style.display = path ? '' : 'none';
-      if (path) imgs[exp].src = mediaUrl(path);
+      const r = tl.pick(exp, idx);
+      imgs[exp].style.display = r.missing ? 'none' : '';
+      if (!r.missing) imgs[exp].src = mediaUrl(r.path);
+      lbls[exp].textContent = ' · ' + (r.missing ? stepMissingLabel(r, 'frame') : stepFrameLabel(tl, exp, r));
     });
   }
 

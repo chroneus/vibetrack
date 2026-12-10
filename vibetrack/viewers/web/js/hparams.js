@@ -5,8 +5,23 @@
 
 let _hpMetricTag = null;
 let _hpObjective = null;
-let _hpObjectiveTouched = false;
+let _hpSortBy = 'date'; // 'date' (newest first) or 'result' (best first)
 const _HP_VIZ_LIMIT = 12;
+
+// When the run started (unix seconds), or null for runs logged before
+// vibetrack recorded it.
+function _hpStartedAt(run) {
+  const t = run && run.run && run.run.started_at;
+  return typeof t === 'number' && Number.isFinite(t) ? t : null;
+}
+
+// Local "2026-12-10 21:40".
+function _hpFormatDate(ts) {
+  if (ts === null) return '';
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 function _isPlainObject(v) {
   return !!v && typeof v === 'object' && !Array.isArray(v);
@@ -58,8 +73,28 @@ function _allScalarTags(dataArr) {
   return [...new Set((dataArr || DATA).flatMap(run => run.tags || []))].sort();
 }
 
+// Lower is better for losses, errors and distance metrics (FID, LPIPS, MSE...).
 function _defaultObjective(tag) {
-  return /loss|error|wer|cer|perplexity/i.test(tag || '') ? 'min' : 'max';
+  return /loss|error|perplexity|(?:^|[^a-z])(?:wer|cer|fid|kid|lpips|mse|rmse|mae|nll)(?![a-z])/i.test(tag || '') ? 'min' : 'max';
+}
+
+// Directions the user picked with the arrow, per project: {tag: 'min'|'max'}.
+function _hpObjectiveKey() {
+  const project = typeof window !== 'undefined' && window.VT_PROJECT ? window.VT_PROJECT : '';
+  return 'vt_hp_objective_' + project;
+}
+function _hpStoredObjectives() {
+  try { return JSON.parse(localStorage.getItem(_hpObjectiveKey()) || '{}') || {}; } catch { return {}; }
+}
+function _hpObjectiveFor(tag) {
+  const stored = _hpStoredObjectives()[tag];
+  return stored === 'min' || stored === 'max' ? stored : _defaultObjective(tag);
+}
+function _hpSetObjective(tag, objective) {
+  _hpObjective = objective;
+  const all = _hpStoredObjectives();
+  if (objective === _defaultObjective(tag)) delete all[tag]; else all[tag] = objective;
+  try { localStorage.setItem(_hpObjectiveKey(), JSON.stringify(all)); } catch {}
 }
 
 function bestScalar(run, tag, objective) {
@@ -82,7 +117,8 @@ function bestScalar(run, tag, objective) {
   return { value: bestValue, step: bestStep };
 }
 
-function buildHParamRows(dataArr, metricTag, objective) {
+// sortBy 'result' ranks best first; 'date' puts the newest run first.
+function buildHParamRows(dataArr, metricTag, objective, sortBy) {
   const data = dataArr || DATA;
   const tag = metricTag || (_allScalarTags(data)[0] || '');
   const obj = objective || _defaultObjective(tag);
@@ -91,6 +127,16 @@ function buildHParamRows(dataArr, metricTag, objective) {
     flat: flattenHParams(run.hparams || {}),
     result: tag ? bestScalar(run, tag, obj) : { value: null, step: null },
   }));
+  const byName = (a, b) => String(a.run.name || '').localeCompare(String(b.run.name || ''));
+  if (sortBy === 'date') {
+    return rows.sort((a, b) => {
+      const at = _hpStartedAt(a.run), bt = _hpStartedAt(b.run);
+      if (at !== null && bt !== null && at !== bt) return bt - at;
+      if (at !== null && bt === null) return -1;
+      if (at === null && bt !== null) return 1;
+      return byName(a, b);
+    });
+  }
   rows.sort((a, b) => {
     const av = a.result.value;
     const bv = b.result.value;
@@ -99,9 +145,20 @@ function buildHParamRows(dataArr, metricTag, objective) {
     if (aOk && bOk) return obj === 'min' ? av - bv : bv - av;
     if (aOk) return -1;
     if (bOk) return 1;
-    return String(a.run.name || '').localeCompare(String(b.run.name || ''));
+    return byName(a, b);
   });
   return rows;
+}
+
+// The row with the best finite result, whatever order the table is in.
+function _hpBestRow(rows, objective) {
+  let best = null;
+  rows.forEach(row => {
+    const v = row.result.value;
+    if (v === null || !Number.isFinite(v)) return;
+    if (!best || (objective === 'min' ? v < best.result.value : v > best.result.value)) best = row;
+  });
+  return best;
 }
 
 function _ensureHParamSelection(tags) {
@@ -112,10 +169,9 @@ function _ensureHParamSelection(tags) {
   }
   if (!_hpMetricTag || !tags.includes(_hpMetricTag)) {
     _hpMetricTag = tags[0];
-    _hpObjective = _defaultObjective(_hpMetricTag);
-    _hpObjectiveTouched = false;
+    _hpObjective = _hpObjectiveFor(_hpMetricTag);
   }
-  if (!_hpObjective) _hpObjective = _defaultObjective(_hpMetricTag);
+  if (!_hpObjective) _hpObjective = _hpObjectiveFor(_hpMetricTag);
 }
 
 function _buildHParamControls(root, tags) {
@@ -138,38 +194,28 @@ function _buildHParamControls(root, tags) {
   select.value = _hpMetricTag;
   select.addEventListener('change', () => {
     _hpMetricTag = select.value;
-    _hpObjective = _defaultObjective(_hpMetricTag);
-    _hpObjectiveTouched = false;
+    _hpObjective = _hpObjectiveFor(_hpMetricTag);
     buildHParams();
   });
   metricWrap.appendChild(select);
+  root.append(metricWrap);
+}
 
-  const objective = document.createElement('div');
-  objective.className = 'hparam-objective';
-  const maxBtn = document.createElement('button');
-  const minBtn = document.createElement('button');
-  maxBtn.type = 'button';
-  minBtn.type = 'button';
-  maxBtn.textContent = 'Max';
-  minBtn.textContent = 'Min';
-  function syncObjective() {
-    maxBtn.classList.toggle('active', _hpObjective === 'max');
-    minBtn.classList.toggle('active', _hpObjective === 'min');
-  }
-  maxBtn.addEventListener('click', () => {
-    _hpObjective = 'max';
-    _hpObjectiveTouched = true;
+// The arrow next to the result: down = lower is better, up = higher is better.
+function _hpDirButton() {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'hp-dir';
+  const min = _hpObjective === 'min';
+  btn.textContent = min ? '\u2193' : '\u2191';
+  btn.title = (min ? 'Lower is better' : 'Higher is better') + ': click to flip';
+  btn.setAttribute('aria-label', btn.title);
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    _hpSetObjective(_hpMetricTag, min ? 'max' : 'min');
     buildHParams();
   });
-  minBtn.addEventListener('click', () => {
-    _hpObjective = 'min';
-    _hpObjectiveTouched = true;
-    buildHParams();
-  });
-  syncObjective();
-  objective.append(maxBtn, minBtn);
-
-  root.append(metricWrap, objective);
+  return btn;
 }
 
 function _varyingKeySet(rows, keys) {
@@ -191,24 +237,56 @@ function _buildHParamTable(root, rows, keys, varyingKeys) {
   table.className = 'hparams-table';
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
-  ['Experiment', 'Best ' + (_hpMetricTag || 'result'), 'Step'].concat(keys).forEach(label => {
+  // Started and Best sort the table. The result header carries the
+  // lower/higher-is-better arrow; clicking it, or the header once the table
+  // is already sorted by result, flips the direction.
+  const resultLabel = 'Best ' + (_hpMetricTag || 'result');
+  const sortCols = { Started: 'date', [resultLabel]: 'result' };
+  ['Experiment', 'Started', resultLabel, 'Step'].concat(keys).forEach(label => {
     const th = document.createElement('th');
     th.textContent = label;
+    const sortKey = sortCols[label];
+    if (sortKey) {
+      th.classList.add('sortable');
+      if (_hpSortBy === sortKey) th.classList.add('sorted');
+      if (sortKey === 'date') {
+        th.title = 'Sort by start date, newest first';
+        if (_hpSortBy === 'date') th.textContent = label + ' \u25BE';
+      } else {
+        th.title = _hpSortBy === 'result' ? 'Sorted best first: click to flip lower/higher is better' : 'Sort by best result';
+        if (_hpMetricTag) th.appendChild(_hpDirButton());
+      }
+      th.addEventListener('click', () => {
+        if (_hpSortBy !== sortKey) { _hpSortBy = sortKey; buildHParams(); return; }
+        if (sortKey === 'result' && _hpMetricTag) {
+          _hpSetObjective(_hpMetricTag, _hpObjective === 'min' ? 'max' : 'min');
+          buildHParams();
+        }
+      });
+    }
     hr.appendChild(th);
   });
   thead.appendChild(hr);
   table.appendChild(thead);
 
   const tbody = document.createElement('tbody');
-  rows.forEach((row, idx) => {
+  const bestRow = _hpBestRow(rows, _hpObjective);
+  rows.forEach(row => {
     const tr = document.createElement('tr');
-    if (idx === 0 && row.result.value !== null) tr.classList.add('best');
+    if (row === bestRow) tr.classList.add('best');
 
     const name = document.createElement('td');
     name.className = 'hparam-run';
     name.style.color = expColors[row.run.name] || 'inherit';
     name.textContent = row.run.name || 'run';
     tr.appendChild(name);
+
+    const started = document.createElement('td');
+    started.className = 'hparam-date';
+    const ts = _hpStartedAt(row.run);
+    started.textContent = _hpFormatDate(ts);
+    if (ts !== null) started.title = new Date(ts * 1000).toString();
+    tr.appendChild(started);
 
     const value = document.createElement('td');
     value.className = 'hparam-result';
@@ -408,7 +486,7 @@ function buildHParams() {
   _ensureHParamSelection(tags);
   _buildHParamControls(controls, tags);
 
-  const rows = buildHParamRows(DATA, _hpMetricTag, _hpObjective);
+  const rows = buildHParamRows(DATA, _hpMetricTag, _hpObjective, _hpSortBy);
   const keys = _allHParamKeys(rows);
   const varyingKeys = _varyingKeySet(rows, keys);
   const validResults = rows.filter(row => row.result.value !== null).length;
@@ -417,7 +495,8 @@ function buildHParams() {
     `<span>${runs.length} experiments</span>` +
     `<span>${keys.length} hparams</span>` +
     `<span>${varyingKeys.size} varying</span>` +
-    `<span>${validResults} ranked by ${escapeHtml(_hpObjective)} ${escapeHtml(_hpMetricTag || 'result')}</span>`;
+    `<span>${validResults} with ${escapeHtml(_hpMetricTag || 'a result')}</span>` +
+    `<span>sorted by ${_hpSortBy === 'date' ? 'start date, newest first' : 'best ' + escapeHtml(_hpMetricTag || 'result') + ' first'}</span>`;
 
   _buildHParamTable(table, rows, keys, varyingKeys);
   _buildHParamTrees(trees, rows);

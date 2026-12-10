@@ -27,6 +27,8 @@ const context = vm.createContext({
     disconnect() {}
   },
 });
+// media.js calls the step-alignment helpers in steps.js.
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../vibetrack/viewers/web/js/steps.js'), 'utf8'), context);
 vm.runInContext(fs.readFileSync(source, 'utf8'), context);
 function video() {
   return {
@@ -109,7 +111,7 @@ for (let i = 0; i < times.length; i++) {
 }
 console.log('PASS: variable-rate frame lookup and seek targets');
 
-// The video tab groups clips by tag; each tag+experiment card picks its own step.
+// The video tab groups clips by tag; one slider per tag drives every run's card.
 const plain = x => JSON.parse(JSON.stringify(x));
 context.DATA = [
   {name: 'b', video_tags: ['eval', 'once'], video_data: {
@@ -124,10 +126,16 @@ assert.deepEqual(plain(context._vidCollectByTag()), {
   eval: {exps: ['b', 'a'], byExp: {b: {0: 'b/0', 200: 'b/200'}, a: {0: 'a/0', 100: 'a/100'}}},
   once: {exps: ['b'], byExp: {b: {7: 'b/once'}}},
 });
-const steps = [0, 100, 200];
-assert.equal(context._vidPickStep(steps, undefined), 200, 'defaults to the latest step');
-assert.equal(context._vidPickStep(steps, {step: 100, followLatest: false}), 100, 'keeps a chosen step');
-assert.equal(context._vidPickStep([0, 100, 200, 300], {step: 200, followLatest: true}), 300,
-  'follows new clips while on the latest step');
-assert.equal(context._vidPickStep(steps, {step: 50, followLatest: false}), 200, 'falls back when the step is gone');
-console.log('PASS: video clips grouped per tag with a step choice');
+const positions = [0, 100, 200];
+assert.equal(context._vidPickPos(positions, undefined, 1), 1, 'opens where every run has a clip');
+assert.equal(context._vidPickPos(positions, {pos: 100, followLatest: false}, 0), 1, 'keeps a chosen position');
+assert.equal(context._vidPickPos([0, 100, 200, 300], {pos: 200, followLatest: true}, 0), 3,
+  'follows new clips while on the last position');
+assert.equal(context._vidPickPos(positions, {pos: 50, followLatest: false}, 2), 2, 'falls back when the position is gone');
+// Run a logged clips at 40000 and 50000, run b only at 44500: from start the
+// slider opens at +0, where both have a clip, not at +10000 where b has ended.
+const tl = context.buildStepTimeline({a: {40000: 'a/40000', 50000: 'a/50000'}, b: {44500: 'b/44500'}}, 'start');
+assert.deepEqual(plain(tl.positions), [0, 10000]);
+assert.equal(tl.latestCommon(), 0);
+assert.equal(tl.pick('b', 1).missing, 'ended');
+console.log('PASS: video clips grouped per tag with one aligned step choice');

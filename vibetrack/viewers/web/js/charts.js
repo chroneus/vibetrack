@@ -1,7 +1,7 @@
 // charts.js — Chart.js helpers + scalars, histograms, system charts.
 // Exposes: themeColors, yTickCallback, makeLineChart, makeBarChart, buildCharts,
 // buildHistograms, buildSystem, hideChart, restoreChart.
-// Owns globals: _hiddenScalars, _hiddenCharts, _hoveredChartTag.
+// Owns globals: _hiddenScalars, _hiddenCharts, _collapsedGroups, _hoveredChartTag.
 
 // ── Resolve CSS var colors for Chart.js ──────────────────────
 function themeColors() {
@@ -282,7 +282,7 @@ function buildHiddenChartsTray(hiddenTags) {
 }
 
 // A tag whose every selected experiment logged one unchanging finite value
-// (e.g. lr, num_params) gets a compact chip instead of a flat-line chart.
+// (e.g. lr, num_params) gets a compact row instead of a flat-line chart.
 // Returns [{exp, value, n, step}] or null when the tag varies anywhere.
 function constantScalar(tag) {
   const out = [];
@@ -298,18 +298,50 @@ function constantScalar(tag) {
   return out.length ? out : null;
 }
 
-function buildConstScalars(entries) {
-  const strip = document.getElementById('const-scalars');
-  if (!strip) return;
-  strip.innerHTML = '';
-  strip.style.display = entries.length ? '' : 'none';
+// ── Scalar groups ────────────────────────────────────────────
+// Tags group on the text before the first '/': eval/fid and eval/lpips share
+// an "eval" section. Sections collapse, and the collapsed set is kept per
+// project. Tags without a slash sit in a headerless section at the top.
+const _collapsedGroupsKey = 'vt_scalar_groups_collapsed_' + (window.VT_PROJECT || '');
+const _collapsedGroups = new Set((() => { try { return JSON.parse(localStorage.getItem(_collapsedGroupsKey)) || []; } catch { return []; } })());
+function _saveCollapsedGroups() { try { localStorage.setItem(_collapsedGroupsKey, JSON.stringify([..._collapsedGroups])); } catch {} }
+
+function _scalarGroupOf(tag) {
+  const i = tag.indexOf('/');
+  return i > 0 ? [tag.slice(0, i), tag.slice(i + 1)] : ['', tag];
+}
+
+// Name shown inside a group: "learning_rate/D" -> "D".
+function _scalarTitle(tag) { return _scalarGroupOf(tag)[1] || tag; }
+
+// [{ name, items }]: the ungrouped section first, then groups by name.
+function _groupScalarTags(list, tagOf = x => x) {
+  const byGroup = new Map();
+  list.forEach(item => {
+    const g = _scalarGroupOf(tagOf(item))[0];
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(item);
+  });
+  const names = [...byGroup.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a < b ? -1 : a > b ? 1 : 0));
+  return names.map(name => ({ name, items: byGroup.get(name) }));
+}
+
+function _trackHover(el, tag) {
+  el.addEventListener('mouseenter', () => { _hoveredChartTag = tag; });
+  el.addEventListener('mouseleave', () => { if (_hoveredChartTag === tag) _hoveredChartTag = null; });
+}
+
+function _renderConstList(entries) {
+  const list = document.createElement('div');
+  list.className = 'const-list';
   entries.forEach(({ tag, rows }) => {
-    const chip = document.createElement('span');
-    chip.className = 'const-chip';
+    const row = document.createElement('div');
+    row.className = 'const-row';
     const name = document.createElement('span');
     name.className = 'const-tag';
-    name.textContent = tag;
-    chip.appendChild(name);
+    name.textContent = _scalarTitle(tag);
+    const vals = document.createElement('span');
+    vals.className = 'const-vals';
     const same = rows.every(r => r.value === rows[0].value);
     (same ? [rows[0]] : rows).forEach(r => {
       const val = document.createElement('span');
@@ -321,65 +353,160 @@ function buildConstScalars(entries) {
         val.appendChild(dot);
       }
       const exact = Number.isInteger(r.value) && Math.abs(r.value) < 1e15;
-      val.appendChild(document.createTextNode(exact ? r.value.toLocaleString('en-US') : formatVal(r.value)));
-      chip.appendChild(val);
+      // 1.900e-5 -> 1.9e-5: a lone value reads cleaner without padding zeros.
+      const text = exact ? r.value.toLocaleString('en-US') : formatVal(r.value).replace(/\.?0+e/, 'e');
+      val.appendChild(document.createTextNode(text));
+      vals.appendChild(val);
     });
-    chip.title = rows.map(r => {
+    row.title = tag + '\n' + rows.map(r => {
       const where = r.n === 1 ? `logged once at step ${r.step}` : `constant over ${r.n} points`;
       return `${r.exp}: ${r.value} (${where})`;
-    }).join('\n');
-    strip.appendChild(chip);
+    }).join('\n') + '\nPress _ to hide';
+    _trackHover(row, tag);
+    row.append(name, vals);
+    list.appendChild(row);
   });
+  return list;
+}
+
+function _scalarChartCard(grid, tag, sw, section) {
+  const card = document.createElement('div'); card.className = 'card';
+  card.dataset.dragId = tag;
+  const h2 = document.createElement('h2'); h2.textContent = _scalarTitle(tag); h2.title = tag;
+  card.append(h2, document.createElement('canvas'));
+  _trackHover(card, tag);
+  grid.appendChild(card);
+  addMinimizeBtn(card, tag);
+  addExpandBtn(card, tag, (body, ov) => {
+    const ctrl = document.createElement('label');
+    ctrl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:0.85em;color:var(--muted);';
+    ctrl.innerHTML = `Smoothing <input type="range" min="0" max="0.99" step="0.01" value="${sw}" style="width:120px;accent-color:var(--accent);"> <span class="smooth-val">${sw}</span>`;
+    ov.querySelector('.fs-header-right').insertBefore(ctrl, ov.querySelector('.fs-close'));
+    const cv = document.createElement('canvas');
+    body.appendChild(cv);
+    const fsTicks = { xTicks: 20, yTicks: 15 };
+    let chart = makeLineChart(cv.getContext('2d'), buildScalarDatasets(tag, sw), fsTicks);
+    const sl = ctrl.querySelector('input[type=range]'), vl = ctrl.querySelector('.smooth-val');
+    sl.addEventListener('input', () => { vl.textContent = sl.value; chart.destroy(); chart = makeLineChart(cv.getContext('2d'), buildScalarDatasets(tag, parseFloat(sl.value)), fsTicks); });
+  });
+  const chart = makeLineChart(card.querySelector('canvas').getContext('2d'), buildScalarDatasets(tag, sw));
+  section._charts.push(chart);
+  window._charts.push(chart);
+}
+
+// Builds a group's constants and cards. Collapsed groups build nothing, so
+// they cost no Chart.js instances until opened.
+function _renderScalarGroup(section) {
+  const body = section.querySelector('.scalar-group-body');
+  body.innerHTML = '';
+  const items = section._items;
+  const consts = items.filter(i => i.kind === 'const');
+  if (consts.length) body.appendChild(_renderConstList(consts));
+  const grid = document.createElement('div'); grid.className = 'grid';
+  body.appendChild(grid);
+  const sw = getConfigSmooth();
+  items.forEach(it => {
+    if (it.kind === 'chart') _scalarChartCard(grid, it.tag, sw, section);
+    else if (it.kind === 'pr') { const card = _prCardForTag(it.tag, section); if (card) grid.appendChild(card); }
+    else if (it.kind === 'fig') { const card = _figureCardForTag(it.tag); if (card) grid.appendChild(card); }
+  });
+  if (grid.children.length) enableDragSort(grid, 'scalars:' + section.dataset.group);
+  else grid.remove();
+}
+
+function _clearScalarGroup(section) {
+  const gone = new Set(section._charts);
+  section._charts.forEach(ch => ch.destroy());
+  section._charts = [];
+  window._charts = (window._charts || []).filter(ch => !gone.has(ch));
+  window._prCharts = (window._prCharts || []).filter(ch => !gone.has(ch));
+  section.querySelector('.scalar-group-body').innerHTML = '';
+}
+
+function _setScalarGroupCollapsed(section, collapsed) {
+  const name = section.dataset.group;
+  if (!name || section.classList.contains('collapsed') === collapsed) return;
+  section.classList.toggle('collapsed', collapsed);
+  const head = section.querySelector('.scalar-group-head');
+  if (head) head.setAttribute('aria-expanded', String(!collapsed));
+  if (collapsed) { _collapsedGroups.add(name); _clearScalarGroup(section); }
+  else { _collapsedGroups.delete(name); _renderScalarGroup(section); }
+  _saveCollapsedGroups();
+}
+
+function _scalarGroupCount(items) {
+  const consts = items.filter(i => i.kind === 'const').length;
+  const charts = items.length - consts;
+  const parts = [];
+  if (charts) parts.push(charts + (charts === 1 ? ' chart' : ' charts'));
+  if (consts) parts.push(consts + (consts === 1 ? ' constant' : ' constants'));
+  return parts.join(' · ');
+}
+
+function _buildScalarGroupSection(root, group) {
+  const section = document.createElement('section');
+  section.className = 'scalar-group';
+  section.dataset.group = group.name;
+  section._items = group.items;
+  section._charts = [];
+  const collapsed = !!group.name && _collapsedGroups.has(group.name);
+  if (group.name) {
+    const head = document.createElement('div');
+    head.className = 'scalar-group-head';
+    head.setAttribute('role', 'button');
+    head.tabIndex = 0;
+    head.setAttribute('aria-expanded', String(!collapsed));
+    head.innerHTML = '<span class="caret">&#9662;</span><span class="scalar-group-name"></span><span class="scalar-group-count"></span>';
+    head.querySelector('.scalar-group-name').textContent = group.name;
+    head.querySelector('.scalar-group-count').textContent = _scalarGroupCount(group.items);
+    const toggle = () => _setScalarGroupCollapsed(section, !section.classList.contains('collapsed'));
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+    section.appendChild(head);
+  }
+  const body = document.createElement('div'); body.className = 'scalar-group-body';
+  section.appendChild(body);
+  root.appendChild(section);
+  if (collapsed) section.classList.add('collapsed');
+  else _renderScalarGroup(section);
+}
+
+function _buildScalarGroupsBar(root) {
+  const bar = document.createElement('div');
+  bar.className = 'scalar-groups-bar';
+  [['Collapse all', true], ['Expand all', false]].forEach(([text, collapsed]) => {
+    const btn = document.createElement('button');
+    btn.textContent = text;
+    btn.addEventListener('click', () => root.querySelectorAll('.scalar-group').forEach(s => _setScalarGroupCollapsed(s, collapsed)));
+    bar.appendChild(btn);
+  });
+  root.appendChild(bar);
 }
 
 function buildCharts() {
-  const sw = getConfigSmooth();
   const c = document.getElementById('charts'); c.innerHTML = '';
   if (window._charts) window._charts.forEach(x => x.destroy()); window._charts = [];
+  if (window._prCharts) window._prCharts.forEach(x => x.destroy()); window._prCharts = [];
   const allTags = [...new Set(DATA.flatMap(d => d.tags || []))].sort();
   const hiddenTags = allTags.filter(t => _hiddenCharts.has(t));
-  const constEntries = [];
-  const tags = allTags.filter(t => {
-    if (_hiddenCharts.has(t)) return false;
+  const items = [];
+  allTags.forEach(t => {
+    if (_hiddenCharts.has(t)) return;
     const rows = constantScalar(t);
-    if (rows) { constEntries.push({ tag: t, rows }); return false; }
-    return true;
+    items.push(rows ? { tag: t, kind: 'const', rows } : { tag: t, kind: 'chart' });
   });
-  buildConstScalars(constEntries);
-  tags.forEach(tag => {
-    const card = document.createElement('div'); card.className = 'card';
-    card.dataset.dragId = tag;
-    card.innerHTML = `<h2>${escapeHtml(tag)}</h2><canvas></canvas>`;
-    card.addEventListener('mouseenter', () => { _hoveredChartTag = tag; });
-    card.addEventListener('mouseleave', () => { if (_hoveredChartTag === tag) _hoveredChartTag = null; });
-    c.appendChild(card);
-    addMinimizeBtn(card, tag);
-    addExpandBtn(card, tag, (body, ov) => {
-      const ctrl = document.createElement('label');
-      ctrl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:0.85em;color:var(--muted);';
-      ctrl.innerHTML = `Smoothing <input type="range" min="0" max="0.99" step="0.01" value="${sw}" style="width:120px;accent-color:var(--accent);"> <span class="smooth-val">${sw}</span>`;
-      ov.querySelector('.fs-header-right').insertBefore(ctrl, ov.querySelector('.fs-close'));
-      const cv = document.createElement('canvas');
-      body.appendChild(cv);
-      const fsTicks = { xTicks: 20, yTicks: 15 };
-      let chart = makeLineChart(cv.getContext('2d'), buildScalarDatasets(tag, sw), fsTicks);
-      const sl = ctrl.querySelector('input[type=range]'), vl = ctrl.querySelector('.smooth-val');
-      sl.addEventListener('input', () => { vl.textContent = sl.value; chart.destroy(); chart = makeLineChart(cv.getContext('2d'), buildScalarDatasets(tag, parseFloat(sl.value)), fsTicks); });
-    });
-    window._charts.push(makeLineChart(card.querySelector('canvas').getContext('2d'), buildScalarDatasets(tag, sw)));
-  });
-  const hasPR = DATA.some(d => (d.pr_curve_tags || []).length > 0);
-  const hasFigures = DATA.some(d => (d.figure_tags || []).length > 0);
-  if (!allTags.length && !hasPR && !hasFigures) {
+  // PR curves and matplotlib figures share the groups with the line plots —
+  // they're all "scalars-tab content" conceptually.
+  [...new Set(DATA.flatMap(d => d.pr_curve_tags || []))].sort().forEach(t => items.push({ tag: t, kind: 'pr' }));
+  [...new Set(DATA.flatMap(d => d.figure_tags || []))].sort().forEach(t => items.push({ tag: t, kind: 'fig' }));
+  if (!allTags.length && !items.length) {
     c.innerHTML = '<div class="empty-msg">No scalars logged.</div>';
-  } else if (tags.length) {
-    enableDragSort(c, 'scalars');
+  } else {
+    const groups = _groupScalarTags(items, it => it.tag);
+    if (groups.filter(g => g.name).length >= 2) _buildScalarGroupsBar(c);
+    groups.forEach(g => _buildScalarGroupSection(c, g));
   }
   buildHiddenChartsTray(hiddenTags);
-  // PR curves and matplotlib figures share the #charts grid with the line
-  // plots — they're all "scalars-tab content" conceptually.
-  buildPRCurves();
-  buildFigures();
 }
 
 // ── PR curves (rendered inside the Scalars tab) ──────────────
@@ -418,7 +545,7 @@ function _makePRChart(ctx, datasets) {
   });
 }
 
-function _prCardForTag(tag) {
+function _prCardForTag(tag, section) {
   // Collect every (experiment, step) curve under this PR tag.
   const series = [];
   DATA.forEach(exp => {
@@ -431,7 +558,7 @@ function _prCardForTag(tag) {
   const card = document.createElement('div');
   card.className = 'card pr-card';
   card.dataset.dragId = 'pr:' + tag;
-  card.innerHTML = `<h2>${escapeHtml(tag)} <span class="pr-badge">PR</span></h2><canvas></canvas>`;
+  card.innerHTML = `<h2 title="${escapeHtml(tag)}">${escapeHtml(_scalarTitle(tag))} <span class="pr-badge">PR</span></h2><canvas></canvas>`;
   // Fetch artifact JSONs in parallel, then render once.
   Promise.all(series.map(s => fetch(mediaUrl(s.path))
     .then(r => r.ok ? r.json() : null)
@@ -462,21 +589,15 @@ function _prCardForTag(tag) {
       card.innerHTML += '<div class="empty-msg">PR data unavailable</div>';
       return;
     }
+    // The group may have been collapsed (or rebuilt) while fetching.
+    if (!card.isConnected) return;
     const ctx = card.querySelector('canvas').getContext('2d');
+    const chart = _makePRChart(ctx, datasets);
     if (!window._prCharts) window._prCharts = [];
-    window._prCharts.push(_makePRChart(ctx, datasets));
+    window._prCharts.push(chart);
+    if (section) section._charts.push(chart);
   });
   return card;
-}
-
-function buildPRCurves() {
-  if (window._prCharts) { window._prCharts.forEach(x => x.destroy()); window._prCharts = []; }
-  const grid = document.getElementById('charts');
-  const tags = [...new Set(DATA.flatMap(d => d.pr_curve_tags || []))].sort();
-  tags.forEach(tag => {
-    const card = _prCardForTag(tag);
-    if (card) grid.appendChild(card);
-  });
 }
 
 // ── Figures (matplotlib charts rendered server-side; live on Scalars) ──
@@ -498,7 +619,8 @@ function _figureCardForTag(tag) {
   card.className = 'card figure-card';
   card.dataset.dragId = 'fig:' + tag;
   const heading = document.createElement('h2');
-  heading.innerHTML = `${escapeHtml(tag)} <span class="pr-badge">fig</span>`;
+  heading.innerHTML = `${escapeHtml(_scalarTitle(tag))} <span class="pr-badge">fig</span>`;
+  heading.title = tag;
   card.appendChild(heading);
 
   // Compute a shared step axis so the slider lines up across experiments.
@@ -557,15 +679,6 @@ function _figureCardForTag(tag) {
     render(0);
   }
   return card;
-}
-
-function buildFigures() {
-  const grid = document.getElementById('charts');
-  const tags = [...new Set(DATA.flatMap(d => d.figure_tags || []))].sort();
-  tags.forEach(tag => {
-    const card = _figureCardForTag(tag);
-    if (card) grid.appendChild(card);
-  });
 }
 
 // ── Histograms ───────────────────────────────────────────────

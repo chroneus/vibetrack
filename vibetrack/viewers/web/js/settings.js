@@ -122,53 +122,107 @@ function _buildStorageInfo(storage) {
   content.appendChild(row);
 }
 
-function _buildLogDirInfo() {
-  // Show parent (project) directories, not individual timestamped run dirs
-  const parentDirs = [...new Set(DATA.map(e => {
-    const d = e.log_dir; if (!d) return null;
-    const sep = d.includes('/') ? '/' : '\\';
-    return d.substring(0, d.lastIndexOf(sep));
+// How the runs' log dirs are laid out. A project folder keeps every run in
+// one parent: { single: parent }. Runs logged to the central database from
+// their own output folders share no parent: { common, runs, folders }, where
+// common is the longest shared directory prefix.
+function _logDirSummary(runs) {
+  const withDir = runs.filter(r => r.log_dir);
+  if (!withDir.length) return null;
+  const sepOf = d => (d.includes('/') ? '/' : '\\');
+  const parents = [...new Set(withDir.map(r => {
+    const d = r.log_dir;
+    return d.substring(0, d.lastIndexOf(sepOf(d)));
   }).filter(Boolean))];
-  if (!parentDirs.length) return;
+  if (parents.length <= 1) return parents.length ? { single: parents[0] } : null;
+  const parts = withDir.map(r => r.log_dir.split(/[\\/]/));
+  let n = 0;
+  while (parts.every(p => n < p.length - 1 && p[n] === parts[0][n])) n++;
+  const sep = sepOf(withDir[0].log_dir);
+  const common = parts[0].slice(0, n).join(sep) || sep;
+  return {
+    common,
+    folders: new Set(withDir.map(r => r.log_dir)).size,
+    runs: withDir.map(r => ({ name: r.name, dir: r.log_dir })),
+  };
+}
+
+function _buildLogDirInfo() {
+  const summary = _logDirSummary(DATA);
+  if (!summary) return;
   const card = document.getElementById('project-info-card');
   const content = document.getElementById('project-info-content');
   card.style.display = '';
   content.innerHTML = '';
-  parentDirs.forEach(d => {
-    const row = document.createElement('div');
-    row.className = 'settings-row';
-    row.innerHTML = `<label style="min-width:auto;flex:none;">Log directory</label>`;
-    const input = document.createElement('input');
-    input.type = 'text'; input.value = d;
-    input.style.cssText = 'flex:1;font-size:0.82em;font-family:monospace;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:4px 8px;';
-    input.dataset.original = d;
-    input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = input.dataset.original; input.blur(); } });
-    input.addEventListener('blur', () => {
-      const newDir = input.value.trim();
-      const oldDir = input.dataset.original;
-      if (!newDir || newDir === oldDir) { input.value = oldDir; return; }
-      if (!confirm('Move log directory?\n\nFrom: ' + oldDir + '\nTo: ' + newDir)) { input.value = oldDir; return; }
-      input.disabled = true;
-      fetch('/api/move-logdir', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ old: oldDir, new: newDir }),
-      })
-      .then(r => r.json())
-      .then(res => {
-        input.disabled = false;
-        if (res.ok) {
-          input.dataset.original = newDir;
-          // Update all run log_dirs that live under the moved parent
-          DATA.forEach(e => {
-            if (e.log_dir && (e.log_dir === oldDir || e.log_dir.startsWith(oldDir + '/') || e.log_dir.startsWith(oldDir + '\\'))) {
-              e.log_dir = newDir + e.log_dir.substring(oldDir.length);
-            }
-          });
-        } else { alert('Move failed: ' + (res.error || 'unknown')); input.value = oldDir; }
-      })
-      .catch(() => { input.disabled = false; alert('Move failed'); input.value = oldDir; });
-    });
-    row.appendChild(input);
-    content.appendChild(row);
+  if (summary.single) {
+    content.appendChild(_logDirRow('Log directory', summary.single));
+    return;
+  }
+  const row = document.createElement('div');
+  row.className = 'settings-row';
+  row.innerHTML = '<label style="min-width:auto;flex:none;">Log directories</label>';
+  const common = document.createElement('code');
+  common.className = 'logdir-common';
+  common.textContent = summary.common;
+  common.title = 'Folder shared by every run';
+  const count = document.createElement('span');
+  count.className = 'logdir-count';
+  const nRuns = summary.runs.length;
+  count.textContent = summary.folders === nRuns
+    ? `${nRuns} runs, each in its own folder`
+    : `${nRuns} runs in ${summary.folders} folders`;
+  row.append(common, count);
+  content.appendChild(row);
+  const details = document.createElement('details');
+  details.className = 'logdir-runs';
+  const sum = document.createElement('summary');
+  sum.textContent = "Each run's folder";
+  details.appendChild(sum);
+  summary.runs.forEach(r => details.appendChild(_logDirRow(r.name, r.dir, expColors[r.name])));
+  content.appendChild(details);
+}
+
+// One editable folder; editing it moves the folder on disk (after a confirm).
+function _logDirRow(labelText, dir, color) {
+  const row = document.createElement('div');
+  row.className = 'settings-row';
+  const label = document.createElement('label');
+  label.className = 'logdir-label';
+  label.style.cssText = 'min-width:auto;flex:none;';
+  label.textContent = labelText;
+  label.title = labelText;
+  if (color) label.style.color = color;
+  row.appendChild(label);
+  const input = document.createElement('input');
+  input.type = 'text'; input.value = dir;
+  input.style.cssText = 'flex:1;font-size:0.82em;font-family:monospace;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:4px 8px;';
+  input.dataset.original = dir;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = input.dataset.original; input.blur(); } });
+  input.addEventListener('blur', () => {
+    const newDir = input.value.trim();
+    const oldDir = input.dataset.original;
+    if (!newDir || newDir === oldDir) { input.value = oldDir; return; }
+    if (!confirm('Move log directory?\n\nFrom: ' + oldDir + '\nTo: ' + newDir)) { input.value = oldDir; return; }
+    input.disabled = true;
+    fetch('/api/move-logdir', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old: oldDir, new: newDir }),
+    })
+    .then(r => r.json())
+    .then(res => {
+      input.disabled = false;
+      if (res.ok) {
+        input.dataset.original = newDir;
+        // Update all run log_dirs that live under the moved folder
+        DATA.forEach(e => {
+          if (e.log_dir && (e.log_dir === oldDir || e.log_dir.startsWith(oldDir + '/') || e.log_dir.startsWith(oldDir + '\\'))) {
+            e.log_dir = newDir + e.log_dir.substring(oldDir.length);
+          }
+        });
+      } else { alert('Move failed: ' + (res.error || 'unknown')); input.value = oldDir; }
+    })
+    .catch(() => { input.disabled = false; alert('Move failed'); input.value = oldDir; });
   });
+  row.appendChild(input);
+  return row;
 }

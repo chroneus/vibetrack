@@ -4,7 +4,7 @@
 // ── Images ───────────────────────────────────────────────────
 const _imgAnimTimers = {};
 function _imgAnimPlaying() { return Object.values(_imgAnimTimers).some(Boolean); }
-const _imgCompareSelection = []; // { exp, tag, step, path, cellEl, sliderEl }
+const _imgCompareSelection = []; // { exp, tag, step, path, rel, cellEl }
 const _imgTimelineMarkerCallbacks = []; // functions to refresh markers
 // Re-picks thumbnail sizes once a tag's grid gets real dimensions (tabs are
 // built while hidden, where every cell measures 0px).
@@ -66,11 +66,11 @@ function _imgRefreshAllTimelineMarkers() {
   _imgTimelineMarkerCallbacks.forEach(fn => fn());
 }
 
-function _imgToggleSelect(exp, tag, step, path, cellEl, checked) {
+function _imgToggleSelect(exp, tag, step, path, cellEl, checked, rel) {
   const stepIdx = _imgCompareSelection.findIndex(s => s.cellEl === cellEl && s.step === step);
   if (checked) {
     if (stepIdx === -1 && _imgCompareSelection.length < 6) {
-      _imgCompareSelection.push({ exp, tag, step, path, cellEl });
+      _imgCompareSelection.push({ exp, tag, step, path, rel, cellEl });
       cellEl.classList.add('img-selected');
       _imgUpdateCellBadges(cellEl);
     } else if (stepIdx === -1) {
@@ -103,11 +103,17 @@ function _imgUpdateCellBadges(cellEl) {
   cellEl.appendChild(badge);
 }
 
-function _imgSyncCellCheckbox(cellEl, steps, sliderIdx) {
+// step: the step the cell shows, or null when it shows no frame.
+function _imgSyncCellCheckbox(cellEl, step) {
   const cb = cellEl.querySelector('.img-select-cb');
   if (!cb) return;
-  const step = steps[sliderIdx];
-  cb.checked = _imgCompareSelection.some(s => s.cellEl === cellEl && s.step === step);
+  cb.checked = step !== null && _imgCompareSelection.some(s => s.cellEl === cellEl && s.step === step);
+}
+
+// "step 47500 (+2500)" when the run did not start at step 0.
+function _cmpStepText(item) {
+  const rel = item.rel;
+  return 'step ' + item.step + (rel !== undefined && rel !== null && rel !== item.step ? ' (+' + rel + ')' : '');
 }
 
 function _imgOpenCompare(selection = null, onClose = null) {
@@ -207,9 +213,9 @@ function _imgOpenCompare(selection = null, onClose = null) {
   function makeLabels(a, b) {
     labels.innerHTML = '';
     const lblA = document.createElement('span'); lblA.className = 'cmp-label';
-    lblA.innerHTML = '<span class="exp">' + escapeHtml(a.exp) + '</span> / ' + escapeHtml(a.tag) + ' \u2014 step ' + a.step;
+    lblA.innerHTML = '<span class="exp">' + escapeHtml(a.exp) + '</span> / ' + escapeHtml(a.tag) + ' \u2014 ' + _cmpStepText(a);
     const lblB = document.createElement('span'); lblB.className = 'cmp-label';
-    lblB.innerHTML = '<span class="exp">' + escapeHtml(b.exp) + '</span> / ' + escapeHtml(b.tag) + ' \u2014 step ' + b.step;
+    lblB.innerHTML = '<span class="exp">' + escapeHtml(b.exp) + '</span> / ' + escapeHtml(b.tag) + ' \u2014 ' + _cmpStepText(b);
     labels.append(lblA, lblB);
   }
 
@@ -256,10 +262,10 @@ function _imgOpenCompare(selection = null, onClose = null) {
     labels.innerHTML = '';
     const lblA = document.createElement('span'); lblA.className = 'cmp-label';
     lblA.style.opacity = toggleSide === 0 ? '1' : '0.4';
-    lblA.innerHTML = '<span class="exp">' + escapeHtml(a.exp) + '</span> / ' + escapeHtml(a.tag) + ' \u2014 step ' + a.step;
+    lblA.innerHTML = '<span class="exp">' + escapeHtml(a.exp) + '</span> / ' + escapeHtml(a.tag) + ' \u2014 ' + _cmpStepText(a);
     const lblB = document.createElement('span'); lblB.className = 'cmp-label';
     lblB.style.opacity = toggleSide === 1 ? '1' : '0.4';
-    lblB.innerHTML = '<span class="exp">' + escapeHtml(b.exp) + '</span> / ' + escapeHtml(b.tag) + ' \u2014 step ' + b.step;
+    lblB.innerHTML = '<span class="exp">' + escapeHtml(b.exp) + '</span> / ' + escapeHtml(b.tag) + ' \u2014 ' + _cmpStepText(b);
     labels.append(lblA, lblB);
   }
 
@@ -387,21 +393,20 @@ function _imgCollectByTag() {
   return byTag;
 }
 
-function _imgUniqueSteps(entries) {
-  return [...new Set(entries.map(e => e.step))].sort((a, b) => a - b);
+// [{ exp, step, path }] -> { exp: { step: path } }
+function _imgByExp(entries) {
+  const byExp = {};
+  entries.forEach(e => { (byExp[e.exp] || (byExp[e.exp] = {}))[e.step] = e.path; });
+  return byExp;
 }
 
 function _imgBuildAnimate(container, entries, tag) {
-  const steps = _imgUniqueSteps(entries);
-  if (!steps.length) return;
-
-  // Group by experiment
-  const byExp = {};
-  entries.forEach(e => {
-    if (!byExp[e.exp]) byExp[e.exp] = {};
-    byExp[e.exp][e.step] = e.path;
-  });
+  // Group by experiment, then line the runs up (from start or by step).
+  const byExp = _imgByExp(entries);
   const expNames = Object.keys(byExp);
+  const tl = buildStepTimeline(byExp, stepAlignMode());
+  const nPos = tl.positions.length;
+  if (!nPos) return;
 
   const wrap = document.createElement('div'); wrap.className = 'img-animate';
 
@@ -409,12 +414,13 @@ function _imgBuildAnimate(container, entries, tag) {
   const ctrl = document.createElement('div'); ctrl.className = 'img-animate-controls';
   const playBtn = document.createElement('button'); playBtn.innerHTML = '&#9654;'; playBtn.title = 'Play';
   const stepLabel = document.createElement('span'); stepLabel.className = 'step-label';
+  if (tl.mode === 'start') stepLabel.title = "Steps from each run's first frame";
   const sliderWrap = document.createElement('div'); sliderWrap.className = 'timeline-slider-wrap';
   const slider = document.createElement('input'); slider.type = 'range';
-  slider.min = 0; slider.max = Math.max(0, steps.length - 1); slider.value = 0;
+  slider.min = 0; slider.max = Math.max(0, nPos - 1); slider.value = 0;
   const markerTrack = document.createElement('div'); markerTrack.className = 'timeline-markers';
   sliderWrap.append(slider, markerTrack);
-  if (steps.length > 1) {
+  if (nPos > 1) {
     ctrl.append(playBtn, sliderWrap, stepLabel);
     wrap.appendChild(ctrl);
   }
@@ -423,15 +429,15 @@ function _imgBuildAnimate(container, entries, tag) {
   function refreshMarkers() {
     markerTrack.innerHTML = '';
     const selected = _imgCompareSelection.filter(s => s.tag === tag);
-    if (!selected.length || steps.length < 2) return;
+    if (!selected.length || nPos < 2) return;
     selected.forEach(s => {
-      const stepIdx = steps.indexOf(s.step);
-      if (stepIdx === -1) return;
-      const pct = (stepIdx / (steps.length - 1)) * 100;
+      const posIdx = tl.posOf(s.exp, s.step);
+      if (posIdx === -1) return;
+      const pct = (posIdx / (nPos - 1)) * 100;
       const marker = document.createElement('div');
       marker.className = 'timeline-marker';
       marker.style.left = pct + '%';
-      marker.title = s.exp + ' — step ' + s.step;
+      marker.title = s.exp + ' — ' + _cmpStepText(s);
       markerTrack.appendChild(marker);
     });
   }
@@ -442,6 +448,8 @@ function _imgBuildAnimate(container, entries, tag) {
   const cells = {};
   const cellEls = {};
   const placeholders = {};
+  const stepTexts = {};
+  const shown = {}; // exp -> what tl.pick returned for the current position
   expNames.forEach(exp => {
     const cell = document.createElement('div'); cell.className = 'animate-cell';
     const img = document.createElement('img'); img.alt = exp;
@@ -453,30 +461,30 @@ function _imgBuildAnimate(container, entries, tag) {
     const cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'img-select-cb';
     cb.addEventListener('click', e => e.stopPropagation());
     cb.addEventListener('change', () => {
-      const step = steps[parseInt(slider.value)];
-      const path = byExp[exp][step];
-      if (!path) { cb.checked = false; return; }
-      const alreadyPinned = _imgCompareSelection.some(s => s.cellEl === cell && s.step === step);
-      if (alreadyPinned) {
-        _imgToggleSelect(exp, tag, step, path, cell, false);
-      } else {
-        _imgToggleSelect(exp, tag, step, path, cell, true);
-      }
-      _imgSyncCellCheckbox(cell, steps, parseInt(slider.value));
+      // Pin the frame the cell shows, which may be a held earlier step.
+      const cur = shown[exp];
+      if (!cur || cur.missing) { cb.checked = false; return; }
+      const alreadyPinned = _imgCompareSelection.some(s => s.cellEl === cell && s.step === cur.step);
+      _imgToggleSelect(exp, tag, cur.step, cur.path, cell, !alreadyPinned, cur.rel);
+      _imgSyncCellCheckbox(cell, cur.step);
     });
     const lbl = document.createElement('div'); lbl.className = 'cell-label';
-    lbl.innerHTML = `<span class="exp" style="color:${expColors[exp] || 'var(--muted)'}">${escapeHtml(exp)}</span>`;
+    lbl.innerHTML = `<span class="exp" style="color:${expColors[exp] || 'var(--muted)'}">${escapeHtml(exp)}</span><span class="cell-step"></span>`;
     cell.append(cb, img, placeholder, lbl);
     viewport.appendChild(cell);
     cells[exp] = img;
     cellEls[exp] = cell;
     placeholders[exp] = placeholder;
+    stepTexts[exp] = lbl.querySelector('.cell-step');
     cell._unpinFn = () => renderFrame(parseInt(slider.value));
+    // "No frame" placeholders take the tag's image shape, not a square.
+    img.addEventListener('load', () => {
+      if (img.naturalWidth && img.naturalHeight) viewport.style.setProperty('--img-aspect', img.naturalWidth + ' / ' + img.naturalHeight);
+    });
     img.style.cursor = 'pointer';
     img.addEventListener('click', () => {
-      const step = steps[parseInt(slider.value)];
-      const path = byExp[exp][step];
-      if (path) openImageFullscreen(`${exp} / ${tag} — step ${step}`, mediaUrl(path));
+      const cur = shown[exp];
+      if (cur && !cur.missing) openImageFullscreen(`${exp} / ${tag} — ${_cmpStepText(cur)}`, mediaUrl(cur.path));
     });
   });
   wrap.appendChild(viewport);
@@ -486,23 +494,27 @@ function _imgBuildAnimate(container, entries, tag) {
   const timerKey = tag;
 
   function renderFrame(idx) {
-    const step = steps[idx];
-    stepLabel.textContent = 'Step ' + step + ' / ' + steps[steps.length - 1];
+    stepLabel.textContent = stepSliderLabel(tl, idx);
     slider.value = idx;
     expNames.forEach(exp => {
-      _imgSyncCellCheckbox(cellEls[exp], steps, idx);
-      const path = byExp[exp][step];
-      if (path) {
-        const url = thumbUrl(path, cellEls[exp].clientWidth);
+      const r = tl.pick(exp, idx);
+      shown[exp] = r;
+      _imgSyncCellCheckbox(cellEls[exp], r.missing ? null : r.step);
+      if (!r.missing) {
+        const url = thumbUrl(r.path, cellEls[exp].clientWidth);
         if (cells[exp].getAttribute('src') !== url) cells[exp].src = url;
         cells[exp].style.display = '';
         placeholders[exp].style.display = 'none';
+        stepTexts[exp].textContent = ' · ' + stepFrameLabel(tl, exp, r);
+        cellEls[exp].classList.toggle('img-held', !!r.held);
       } else {
         cells[exp].removeAttribute('src');
         cells[exp].style.display = 'none';
         placeholders[exp].style.display = '';
+        stepTexts[exp].textContent = '';
+        cellEls[exp].classList.remove('img-held');
         const msg = placeholders[exp].querySelector('.img-placeholder-msg');
-        if (msg) msg.textContent = 'no frame @ step ' + step;
+        if (msg) msg.textContent = stepMissingLabel(r, 'frame');
       }
     });
   }
@@ -519,7 +531,7 @@ function _imgBuildAnimate(container, entries, tag) {
     const fps = parseInt(document.getElementById('cfg-image-fps').value) || 4;
     _imgAnimTimers[timerKey] = setInterval(() => {
       let idx = parseInt(slider.value) + 1;
-      if (idx >= steps.length) idx = 0;
+      if (idx >= nPos) idx = 0;
       renderFrame(idx);
     }, 1000 / fps);
   }
@@ -535,12 +547,12 @@ function _imgBuildAnimate(container, entries, tag) {
 
   // Click on marker track to jump to that step
   markerTrack.addEventListener('click', e => {
-    if (steps.length < 2) return;
+    if (nPos < 2) return;
     const rect = markerTrack.getBoundingClientRect();
     const pct = (e.clientX - rect.left) / rect.width;
-    const idx = Math.round(pct * (steps.length - 1));
+    const idx = Math.round(pct * (nPos - 1));
     stopAnim();
-    renderFrame(Math.max(0, Math.min(idx, steps.length - 1)));
+    renderFrame(Math.max(0, Math.min(idx, nPos - 1)));
   });
 
   renderFrame(0);
@@ -557,7 +569,7 @@ function _imgBuildAnimate(container, entries, tag) {
 function buildImages() {
   // Auto-refresh fires on any data change (e.g. every new scalar); rebuilding
   // would re-request and re-decode every image, so skip when images are unchanged.
-  const signature = JSON.stringify(DATA.map(exp => [exp.name, exp.image_tags, exp.images, expColors[exp.name]]));
+  const signature = JSON.stringify([stepAlignMode(), DATA.map(exp => [exp.name, exp.image_tags, exp.images, expColors[exp.name]])]);
   if (signature === _imgGridSignature) return;
   _imgGridSignature = signature;
   if (_imgResizeObserver) _imgResizeObserver.disconnect();
@@ -573,6 +585,7 @@ function buildImages() {
   const root = document.getElementById('images-container'); root.innerHTML = '';
   const byTag = _imgCollectByTag();
   const tags = Object.keys(byTag).sort();
+  renderStepAlignToggle('img-step-align', tags.some(tag => stepAlignMatters(_imgByExp(byTag[tag]))));
 
   if (!tags.length) {
     root.innerHTML = '<div class="empty-msg">No images logged.</div>';
@@ -616,11 +629,11 @@ function buildAudio() {
 }
 
 // ── Video ────────────────────────────────────────────────────
-// One section per tag (log name) with one card per experiment; each card has
-// its own step slider over that experiment's clips. Compare picks are keyed
-// by exp/tag/step, so they survive moving a slider (pick A@100, then A@500).
-const _vidCompareSelection = []; // { exp, tag, step, path }
-const _vidStepChoice = {}; // JSON [exp, tag] -> { step, followLatest } chosen by the user
+// One section per tag (log name) with one card per experiment under a shared
+// step slider (see steps.js for how runs line up). Compare picks are keyed by
+// exp/tag/step, so they survive moving the slider (pick A@100, then A@500).
+const _vidCompareSelection = []; // { exp, tag, step, path, rel }
+const _vidStepChoice = {}; // JSON [tag, mode] -> { pos, followLatest } chosen by the user
 
 function _vidKey(exp, tag, step) { return JSON.stringify([exp, tag, step]); }
 
@@ -677,10 +690,10 @@ function _vidClearSelection() {
   _vidUpdateCompareToolbar();
 }
 
-function _vidToggleSelect(exp, tag, step, path, cardEl, checked) {
+function _vidToggleSelect(exp, tag, step, path, cardEl, checked, rel) {
   const idx = _vidSelIndex(_vidKey(exp, tag, step));
   if (checked && idx === -1 && _vidCompareSelection.length < 6) {
-    _vidCompareSelection.push({ exp, tag, step, path });
+    _vidCompareSelection.push({ exp, tag, step, path, rel });
   } else if (!checked && idx !== -1) {
     _vidCompareSelection.splice(idx, 1);
   }
@@ -838,70 +851,65 @@ function _vidCollectByTag() {
   return byTag;
 }
 
-// Keep the step the user chose. While they sit on the latest step (or have
-// not chosen one), follow the newest step so live runs show new clips.
-function _vidPickStep(steps, prev) {
-  const last = steps[steps.length - 1];
-  if (!prev || prev.followLatest || !steps.includes(prev.step)) return last;
-  return prev.step;
+// Where a tag's slider opens. A stored choice is kept, and while it sits on
+// the last position it follows new clips (live runs). With no choice yet the
+// slider opens at `fallback`: the last position where every run has a clip.
+function _vidPickPos(positions, prev, fallback) {
+  if (!prev) return fallback;
+  if (prev.followLatest) return positions.length - 1;
+  const i = positions.indexOf(prev.pos);
+  return i === -1 ? fallback : i;
 }
 
-// One card per (tag, experiment) with its own step slider over that
-// experiment's clips; the player is swapped when the step changes.
-function _vidBuildRunCard(grid, exp, tag, clips) {
-  const steps = Object.keys(clips).map(Number).sort((a, b) => a - b);
-  const last = steps.length - 1;
-  const choiceKey = JSON.stringify([exp, tag]);
+// One card per (tag, experiment), driven by the tag's slider: show(idx)
+// swaps in the clip at that position, or a placeholder once the run has no
+// clip there (it ended earlier, or logged nothing at that exact step).
+function _vidBuildRunCard(grid, exp, tag, tl) {
   const card = document.createElement('div'); card.className = 'media-card vid-run-card';
   const clip = document.createElement('div'); clip.className = 'vid-clip';
-
-  const ctrl = document.createElement('div'); ctrl.className = 'img-animate-controls vid-step-controls';
-  const prevBtn = document.createElement('button'); prevBtn.innerHTML = '&#9664;'; prevBtn.title = 'Previous step';
-  const nextBtn = document.createElement('button'); nextBtn.innerHTML = '&#9654;'; nextBtn.title = 'Next step';
-  const sliderWrap = document.createElement('div'); sliderWrap.className = 'timeline-slider-wrap';
-  const slider = document.createElement('input'); slider.type = 'range';
-  slider.min = 0; slider.max = Math.max(0, last); slider.value = last;
-  slider.setAttribute('aria-label', exp + ' ' + tag + ' step');
-  sliderWrap.appendChild(slider);
-  const stepLabel = document.createElement('span'); stepLabel.className = 'step-label';
-  ctrl.append(prevBtn, sliderWrap, nextBtn, stepLabel);
-
   const label = document.createElement('div'); label.className = 'label video-label';
   label.innerHTML = `<span><span class="exp" style="color:${expColors[exp] || 'var(--muted)'}">${escapeHtml(exp)}</span>`
-    + ' — step <span class="vid-step"></span></span>'
+    + '<span class="vid-step"></span></span>'
     + '<label class="vid-select-label"><input type="checkbox" class="vid-select-cb"><span class="vid-select-text">Compare</span></label>';
   const stepText = label.querySelector('.vid-step');
   const cb = label.querySelector('.vid-select-cb');
-  let cur = null;
+  let cur = null, shownKey = null;
   cb.addEventListener('click', e => e.stopPropagation());
-  cb.addEventListener('change', () => _vidToggleSelect(exp, tag, cur.step, cur.path, card, cb.checked));
-
-  card.append(clip);
-  if (steps.length > 1) card.append(ctrl);
-  card.append(label);
+  cb.addEventListener('change', () => {
+    if (!cur) { cb.checked = false; return; }
+    _vidToggleSelect(exp, tag, cur.step, cur.path, card, cb.checked, cur.rel);
+  });
+  card.append(clip, label);
   grid.appendChild(card);
 
-  let shown = -1, pending = null;
-  function showControls(idx) {
-    slider.value = idx;
-    stepLabel.textContent = steps[idx] + ' / ' + steps[last];
-    prevBtn.disabled = idx === 0;
-    nextBtn.disabled = idx === last;
-  }
-  function renderClip(idx) {
-    clearTimeout(pending); pending = null;
-    if (idx === shown) return;
-    shown = idx;
-    const step = steps[idx], path = clips[step], url = mediaUrl(path);
-    cur = { step, path };
+  function show(idx) {
+    const r = tl.pick(exp, idx);
+    const key = r.missing ? 'missing:' + stepMissingLabel(r, 'clip') : 'step:' + r.step;
+    if (key === shownKey) return;
+    shownKey = key;
     clip.querySelectorAll('video').forEach(v => { _vidUnobserve(v); _vidRelease(v); });
     clip.innerHTML = '';
+    card.querySelectorAll('.expand-btn').forEach(b => b.remove());
+    if (r.missing) {
+      cur = null;
+      const ph = document.createElement('div'); ph.className = 'img-placeholder vid-placeholder';
+      ph.textContent = stepMissingLabel(r, 'clip');
+      clip.appendChild(ph);
+      delete card.dataset.vidKey;
+      stepText.textContent = '';
+      cb.disabled = true;
+      _vidSyncCard(card);
+      return;
+    }
+    cur = r;
+    cb.disabled = false;
+    const path = r.path, url = mediaUrl(path);
+    card.dataset.vidKey = _vidKey(exp, tag, r.step);
+    stepText.textContent = ' — ' + stepFrameLabel(tl, exp, r);
     if (/\.gif$/i.test(path)) {
       // Array videos fall back to an animated GIF when no ffmpeg is available.
       const gif = document.createElement('img'); gif.src = url; gif.alt = tag;
       clip.appendChild(gif);
-      card.dataset.vidKey = _vidKey(exp, tag, step);
-      stepText.textContent = step;
       _vidSyncCard(card);
       return;
     }
@@ -911,10 +919,7 @@ function _vidBuildRunCard(grid, exp, tag, clips) {
     _vidEnsurePoster(vidEl);
     _vidAutoSize(vidEl);
     clip.appendChild(vidEl);
-    card.dataset.vidKey = _vidKey(exp, tag, step);
-    stepText.textContent = step;
-    card.querySelectorAll('.expand-btn').forEach(b => b.remove());
-    addExpandBtn(card, `${exp} / ${tag} — step ${step}`, body => {
+    addExpandBtn(card, `${exp} / ${tag} — ${_cmpStepText(r)}`, body => {
       document.querySelectorAll('#video-grid video').forEach(v => v.pause());
       const full = document.createElement('video');
       full.controls = true; full.autoplay = true; full.playsInline = true; full.src = url;
@@ -923,26 +928,11 @@ function _vidBuildRunCard(grid, exp, tag, clips) {
     _vidSyncCard(card);
     _vidObserve(vidEl, url);
   }
-  // Called on user input: remembers the choice and, while dragging, waits for
-  // the slider to settle so passing steps don't each fetch a poster.
-  function choose(idx, debounce) {
-    idx = Math.max(0, Math.min(last, idx));
-    _vidStepChoice[choiceKey] = { step: steps[idx], followLatest: idx === last };
-    showControls(idx);
-    clearTimeout(pending);
-    if (debounce) pending = setTimeout(() => renderClip(idx), 150);
-    else renderClip(idx);
-  }
-  slider.addEventListener('input', () => choose(parseInt(slider.value), true));
-  slider.addEventListener('change', () => choose(parseInt(slider.value), false));
-  prevBtn.addEventListener('click', () => choose(parseInt(slider.value) - 1, false));
-  nextBtn.addEventListener('click', () => choose(parseInt(slider.value) + 1, false));
-
-  const start = steps.indexOf(_vidPickStep(steps, _vidStepChoice[choiceKey]));
-  showControls(start);
-  renderClip(start);
+  return { show, current: () => cur && { exp, tag, step: cur.step, path: cur.path, rel: cur.rel } };
 }
 
+// One section per tag: the runs side by side under one step slider, lined
+// up like the Images tab (from each run's first clip, or by step number).
 function _vidBuildTagSection(root, tag, info) {
   const section = document.createElement('div'); section.className = 'img-tag-section vid-tag-section';
   const header = document.createElement('div'); header.className = 'img-tag-header';
@@ -950,14 +940,74 @@ function _vidBuildTagSection(root, tag, info) {
   header.appendChild(h3);
   const body = document.createElement('div'); body.className = 'img-tag-body';
   const grid = document.createElement('div'); grid.className = 'media-grid video-grid';
+  const tl = buildStepTimeline(info.byExp, stepAlignMode());
+  const last = tl.positions.length - 1;
+  const choiceKey = JSON.stringify([tag, tl.mode]);
+  let views = [];
+
+  let cmpRow = null;
+  if (info.exps.length > 1) {
+    cmpRow = document.createElement('button'); cmpRow.className = 'vid-cmp-row';
+    cmpRow.textContent = 'Compare row';
+    cmpRow.title = 'Compare the clips shown in this row, frame by frame';
+    cmpRow.addEventListener('click', () => {
+      const sel = views.map(v => v.current()).filter(Boolean);
+      if (sel.length >= 2) _vidOpenCompare(sel);
+    });
+    header.appendChild(cmpRow);
+  }
+
+  const ctrl = document.createElement('div'); ctrl.className = 'img-animate-controls vid-step-controls vid-tag-controls';
+  const prevBtn = document.createElement('button'); prevBtn.innerHTML = '&#9664;'; prevBtn.title = 'Previous step';
+  const nextBtn = document.createElement('button'); nextBtn.innerHTML = '&#9654;'; nextBtn.title = 'Next step';
+  const sliderWrap = document.createElement('div'); sliderWrap.className = 'timeline-slider-wrap';
+  const slider = document.createElement('input'); slider.type = 'range';
+  slider.min = 0; slider.max = Math.max(0, last); slider.value = 0;
+  slider.setAttribute('aria-label', tag + ' step');
+  sliderWrap.appendChild(slider);
+  const stepLabel = document.createElement('span'); stepLabel.className = 'step-label';
+  if (tl.mode === 'start') stepLabel.title = "Steps from each run's first clip";
+  ctrl.append(prevBtn, sliderWrap, nextBtn, stepLabel);
+  if (last > 0) body.appendChild(ctrl);
   body.appendChild(grid);
   section.append(header, body);
   root.appendChild(section);
-  info.exps.forEach(exp => _vidBuildRunCard(grid, exp, tag, info.byExp[exp]));
+  views = info.exps.map(exp => _vidBuildRunCard(grid, exp, tag, tl));
+
+  let pending = null;
+  function render(idx) {
+    clearTimeout(pending); pending = null;
+    views.forEach(v => v.show(idx));
+    if (cmpRow) cmpRow.disabled = views.filter(v => v.current()).length < 2;
+  }
+  function showControls(idx) {
+    slider.value = idx;
+    stepLabel.textContent = stepSliderLabel(tl, idx);
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === last;
+  }
+  // Called on user input: remembers the choice and, while dragging, waits for
+  // the slider to settle so passing steps don't each fetch a poster.
+  function choose(idx, debounce) {
+    idx = Math.max(0, Math.min(last, idx));
+    _vidStepChoice[choiceKey] = { pos: tl.positions[idx], followLatest: idx === last };
+    showControls(idx);
+    clearTimeout(pending);
+    if (debounce) pending = setTimeout(() => render(idx), 150);
+    else render(idx);
+  }
+  slider.addEventListener('input', () => choose(parseInt(slider.value), true));
+  slider.addEventListener('change', () => choose(parseInt(slider.value), false));
+  prevBtn.addEventListener('click', () => choose(parseInt(slider.value) - 1, false));
+  nextBtn.addEventListener('click', () => choose(parseInt(slider.value) + 1, false));
+
+  const start = _vidPickPos(tl.positions, _vidStepChoice[choiceKey], tl.latestCommon());
+  showControls(start);
+  render(start);
 }
 
 function buildVideo() {
-  const signature = JSON.stringify(DATA.map(exp => [exp.name, exp.video_tags, exp.video_data, expColors[exp.name]]));
+  const signature = JSON.stringify([stepAlignMode(), DATA.map(exp => [exp.name, exp.video_tags, exp.video_data, expColors[exp.name]])]);
   if (signature === _vidGridSignature) return;
   _vidGridSignature = signature;
   if (_vidViewportObserver) _vidViewportObserver.disconnect();
@@ -975,6 +1025,7 @@ function buildVideo() {
   _vidCompareSelection.splice(0, _vidCompareSelection.length, ...kept);
   _vidUpdateCompareToolbar();
   const tags = Object.keys(byTag).sort();
+  renderStepAlignToggle('vid-step-align', tags.some(tag => stepAlignMatters(byTag[tag].byExp)));
   if (!tags.length) { root.innerHTML = '<div class="empty-msg">No video logged.</div>'; return; }
   tags.forEach(tag => _vidBuildTagSection(root, tag, byTag[tag]));
 }
@@ -1016,8 +1067,9 @@ function _vidSeekDecoded(video, time) {
   });
 }
 
-function _vidOpenCompare() {
-  const sel = _vidCompareSelection.slice();
+// selection: [{ exp, tag, step, path, rel }]; defaults to the picked clips.
+function _vidOpenCompare(selection = null) {
+  const sel = (Array.isArray(selection) ? selection : _vidCompareSelection).slice();
   if (sel.length < 2) return;
   if (_vidViewportObserver) _vidViewportObserver.disconnect();
   document.querySelectorAll('#video-grid video').forEach(_vidRelease);
@@ -1039,7 +1091,7 @@ function _vidOpenCompare() {
     const lbl = document.createElement('div'); lbl.className = 'cell-label';
     const title = document.createElement('strong');
     title.textContent = String.fromCharCode(65 + i) + ' · ' + s.exp;
-    const detail = document.createElement('div'); detail.textContent = s.tag + ' · step ' + s.step;
+    const detail = document.createElement('div'); detail.textContent = s.tag + ' · ' + _cmpStepText(s);
     const frameLabel = document.createElement('div');
     lbl.append(title, detail, frameLabel); legends.push(frameLabel);
     cell.append(v, lbl); grid.appendChild(cell); return v;

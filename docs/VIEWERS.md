@@ -44,6 +44,35 @@ Notification credentials (`telegram`, `slack` in `config.json`) are never
 returned or changed by the web API; edit the file directly. Gradio's public
 share link is off by default; `vibetrack gradio --share` opts in.
 
+### Reading the dashboard
+
+- **Scalar groups.** Tags are grouped by the part before the first `/`
+  (`eval/fid` and `eval/lpips` go under `eval`). Click a group header to
+  collapse or expand it; the state is kept per project in the browser.
+  Collapsed groups build no charts. Tags without a `/` come first, ungrouped.
+- **Constants.** A scalar that never changes (a fixed learning rate, a value
+  logged once) is a compact row at the top of its group instead of a flat
+  chart. When the selected runs differ, the row shows each run's value with
+  its colour dot.
+- **Steps: From start / Absolute.** Images and Video share one setting. In
+  *From start* (default) each run's slider position counts from that run's
+  first frame of the tag, so a run resumed at step 40000 and a fresh run both
+  show a frame at +0. Labels give both numbers (`step 40500 · +500`). A run
+  that has no frame at the current position holds its previous frame
+  (marked *held*); once it has run out of frames it shows
+  `no frame · ended at +N`. *Absolute* matches steps exactly, as before. The
+  toggle only appears when the runs start at different steps.
+- **Video.** One slider per tag drives every run's clip; *Compare row* opens
+  the clips at the current position side by side.
+- **HParams.** The table has a *Started* column and is sorted newest first;
+  click *Started* or the result column header to change the sort. The arrow
+  next to the result (*Best eval/fid ↓*) says which way is better: ↓ lower,
+  ↑ higher. Click it to flip; the choice is remembered per tag. Losses,
+  errors and distance metrics (FID, KID, LPIPS, MSE…) start at ↓.
+- **Settings → Project Info.** When every run logs into its own folder (the
+  central-DB layout), Project Info shows the common parent once plus a
+  collapsible list of each run's folder, each with its own move field.
+
 ## Event Dispatch
 
 Each `add_*` and `log()` call returns an event handle, so you can forward a

@@ -318,29 +318,79 @@
       height: 280px !important;
     }
 
-    /* Constant scalars: one value, no chart */
-    .const-scalars {
+    /* Scalar groups: one collapsible section per tag prefix ("eval/…") */
+    .scalar-groups-bar {
       display: flex;
-      flex-wrap: wrap;
+      justify-content: flex-end;
       gap: 6px;
-      margin-bottom: 12px;
+      margin-bottom: 4px;
     }
-    .const-chip {
-      display: inline-flex;
-      align-items: center;
+    .scalar-groups-bar button {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 2px 10px;
+      font-size: 0.78em;
+      cursor: pointer;
+    }
+    .scalar-groups-bar button:hover { color: var(--text); border-color: var(--accent); }
+    .scalar-group { margin-bottom: 18px; }
+    .scalar-group-head {
+      display: flex;
+      align-items: baseline;
       gap: 8px;
+      padding: 6px 2px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      user-select: none;
+    }
+    .scalar-group-head .caret {
+      color: var(--muted);
+      display: inline-block;
+      width: 1em;
+      transition: transform 0.15s;
+    }
+    .scalar-group.collapsed { margin-bottom: 4px; }
+    .scalar-group.collapsed .caret { transform: rotate(-90deg); }
+    .scalar-group.collapsed .scalar-group-head { margin-bottom: 0; }
+    .scalar-group-name { font-weight: 600; }
+    .scalar-group-count { color: var(--muted); font-size: 0.8em; }
+    .scalar-group-head:hover .scalar-group-name,
+    .scalar-group-head:focus-visible .scalar-group-name { color: var(--accent); }
+    .scalar-group-head:focus-visible { outline: none; border-bottom-color: var(--accent); }
+
+    /* Constant scalars: one aligned name / value row each, no chart */
+    .const-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 6px 12px;
+      margin-bottom: 14px;
+    }
+    .const-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+      padding: 4px 10px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 3px 9px;
-      font-size: 0.8em;
-      max-width: 100%;
+      font-size: 0.85em;
     }
     .const-tag {
+      flex: 1;
+      min-width: 0;
       color: var(--muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .const-vals {
+      display: inline-flex;
+      flex: none;
+      gap: 10px;
     }
     .const-val {
       display: inline-flex;
@@ -579,6 +629,71 @@
       padding: 16px;
     }
 
+    /* "Steps: From start | Absolute" switch (Images toolbar, Video toolbar) */
+    .media-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-bottom: 14px;
+      font-size: 0.85em;
+      color: var(--muted);
+    }
+    .step-align-slot { margin-left: auto; }
+    .step-align { display: inline-flex; align-items: center; gap: 0; }
+    .step-align-label { margin-right: 8px; }
+    .step-align button {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 3px 10px;
+      font-size: 0.95em;
+      cursor: pointer;
+    }
+    .step-align button + button { border-left: none; }
+    .step-align button:first-of-type { border-radius: 6px 0 0 6px; }
+    .step-align button:last-of-type { border-radius: 0 6px 6px 0; }
+    .step-align button:hover { color: var(--text); }
+    .step-align button.active { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+    .step-align button.active + button { border-left: 1px solid var(--border); }
+
+    /* Step under each run's name; a held frame is an earlier step kept on screen */
+    .animate-cell .cell-step { font-variant-numeric: tabular-nums; }
+    .animate-cell.img-held img { opacity: 0.55; }
+    .animate-cell.img-held .cell-step { font-style: italic; }
+
+    /* Video: one slider per tag, a placeholder where a run has no clip */
+    .vid-tag-controls { padding: 0 0 12px; }
+    .vid-cmp-row {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 2px 10px;
+      font-size: 0.78em;
+      cursor: pointer;
+    }
+    .vid-cmp-row:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
+    .vid-cmp-row:disabled { opacity: 0.4; cursor: default; }
+    .vid-clip .vid-placeholder {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 0.8em;
+      font-style: italic;
+      background:
+        repeating-linear-gradient(
+          45deg,
+          color-mix(in srgb, var(--muted) 6%, transparent) 0,
+          color-mix(in srgb, var(--muted) 6%, transparent) 8px,
+          color-mix(in srgb, var(--muted) 12%, transparent) 8px,
+          color-mix(in srgb, var(--muted) 12%, transparent) 16px
+        );
+    }
+
     /* Animate mode */
     .img-animate {
       display: flex;
@@ -724,7 +839,7 @@
        under the dark, light, and orange themes. */
     .img-animate-viewport .animate-cell .img-placeholder {
       width: 100%;
-      aspect-ratio: 1 / 1;
+      aspect-ratio: var(--img-aspect, 1 / 1);
       border: 1px dashed var(--border);
       border-radius: 4px;
       background:
@@ -1459,29 +1574,6 @@
       min-width: 180px;
     }
 
-    .hparam-objective {
-      display: inline-flex;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      overflow: hidden;
-    }
-
-    .hparam-objective button {
-      background: var(--card);
-      color: var(--muted);
-      border: 0;
-      border-right: 1px solid var(--border);
-      padding: 6px 12px;
-      cursor: pointer;
-    }
-
-    .hparam-objective button:last-child { border-right: 0; }
-
-    .hparam-objective button.active {
-      background: var(--accent);
-      color: var(--bg);
-    }
-
     .hparams-summary {
       display: flex;
       gap: 8px;
@@ -1539,6 +1631,17 @@
     .hparams-table td.missing {
       color: var(--muted);
     }
+
+    .hparams-table th.sortable { cursor: pointer; user-select: none; }
+    .hparams-table th.sortable:not(.sorted) { color: var(--muted); }
+    .hparams-table th.sortable:hover { color: var(--text); }
+    .hparams-table th .hp-dir {
+      margin-left: 4px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px;
+      background: transparent; color: var(--accent); font: inherit; font-weight: 700;
+      line-height: 1.3; cursor: pointer;
+    }
+    .hparams-table th .hp-dir:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+    .hparams-table td.hparam-date { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
 
     .hparam-run,
     .hparam-result {
@@ -2145,3 +2248,12 @@
 .run-media-item video { cursor: default; }
 .run-media-item figcaption { color: var(--muted); font-size: .75em; margin-top: 2px; overflow-wrap: anywhere; }
 .run-foot { color: var(--muted); font-size: .72em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Settings → Project Info: runs that live in separate folders */
+.logdir-common { font-size: 0.82em; overflow-wrap: anywhere; }
+.logdir-count { color: var(--muted); font-size: 0.82em; margin-left: auto; white-space: nowrap; }
+.logdir-runs { margin: 2px 0 6px; }
+.logdir-runs > summary { cursor: pointer; color: var(--muted); font-size: 0.85em; padding: 4px 0; user-select: none; }
+.logdir-runs > summary:hover { color: var(--text); }
+.logdir-runs .settings-row { flex-direction: column; align-items: stretch; gap: 3px; margin-bottom: 8px; }
+.logdir-runs .logdir-label { overflow-wrap: anywhere; font-size: 0.85em; }

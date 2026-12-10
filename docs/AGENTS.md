@@ -62,7 +62,7 @@ vibetrack/
     web/
       index.html     — Web UI shell
       css/           — Web UI styles
-      js/            — Web UI modules (core/charts/pills/media/settings/embeddings/hparams/meshes/main)
+      js/            — Web UI modules (core/steps/charts/pills/media/settings/embeddings/hparams/meshes/main)
       vendor/        — Pinned JS dependencies (Chart.js, etc.); fetched via vendor/fetch_vendor.sh
 ```
 
@@ -253,23 +253,32 @@ truth used by `config.py`, `writer.py`, and the web UI.
 
 Tabs are data-driven; Settings is always shown:
 - **Scalars** — Chart.js line charts with smoothing, experiment pills.
+  Tags group by the prefix before the first `/`; groups collapse and the
+  state is stored in `localStorage` (`vt_scalar_groups_collapsed_<project>`).
+  Constant scalars are compact rows at the top of their group.
 - **Runs** — one card per run: status, headline metrics, params that differ,
   latest video / image. Deep links `?run=A&run=B&tab=runs` focus runs.
 - **Images** — lazy-loaded grid, step playback, side-by-side / lens / blend
-  comparison.
+  comparison. Steps align *From start* (each run's first frame is +0) or
+  *Absolute*; `js/steps.js` builds the shared timeline
+  (`vt_step_align_<project>`).
 - **Audio** — HTML5 audio players.
-- **Video** — HTML5 video players and comparison overlay.
+- **Video** — HTML5 video players and comparison overlay; one slider per
+  tag on the same step timeline as Images, plus *Compare row*.
 - **Artifacts** — download table with file size / MIME.
 - **Text** — monospace formatted text entries with copy controls.
 - **Histograms** — Chart.js bar charts.
-- **Embeddings / Hparams / Meshes** — projector, hyperparameter table, 3D
-  meshes (when present).
+- **Embeddings / Hparams / Meshes** — projector, hyperparameter table (with
+  run start date, newest first; the arrow on the result column sets lower or
+  higher is better, stored in `vt_hp_objective_<project>`), 3D meshes (when
+  present).
 - **System** — system / GPU metrics (tags starting with `system/` or `gpu/`).
 - **Settings** — smoothing, theme, auto-refresh, image playback FPS, raw
   scalar opacity, and x-axis mode (persisted to config).
 - **Run / project management** — experiment pills support visibility, color,
   rename, and delete; Settings includes log-dir move and project deletion
-  controls.
+  controls. When runs log into separate folders, Project Info shows their
+  common parent once and lists each run's folder in a collapsible list.
 
 ## Tests
 
